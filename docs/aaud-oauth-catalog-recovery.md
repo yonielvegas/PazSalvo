@@ -1,131 +1,107 @@
 # Recuperación local del catálogo tras pérdida del historial
 
-## Estado verificado de esta incidencia (solo lectura)
+Paz y Salvo conserva la autoridad sobre sus roles y permisos. La recuperación consulta
+`GET /api/integrations/v1/applications/pazysalvo/roles` mediante `AaudOauthClient`,
+con el token Client Credentials y la configuración `aaud-oauth` existentes. No requiere
+Docker, acceso a la base de AAUD AUTH, credenciales SQL ni nuevos scopes o dependencias.
+El comando continúa limitado a `local/testing`; no cambia OIDC, sesiones ni la entrega de accesos.
 
-- Origen: Paz y Salvo, `sso-integration`, base local `paz_salvo_aaud`.
-- Receptor: base `aaud` en `aaud-auth-postgres-1`; SELECT dentro de transacción READ ONLY.
-- Versión remota: **2**, aplicación activa, cliente técnico y scopes roles.write/access.write verificados.
-- Roles remotos activos: admin, administrador_general, comercial, consulta, operador, prueba, supervisor.
-- Roles locales actuales: **cinco**: admin, administrador_general, consulta, operador, supervisor.
-- Omitirían **comercial y prueba**, ambos con cero asignaciones remotas actualmente.
-- No se debe retirar comercial por accidente: decidir si se restaura localmente primero o se
-  autoriza expresamente también su retirada. No se restauran roles ni permisos automáticamente.
-- Estado local del catálogo: versiones NULL y cero operaciones.
-- Acceso pendiente: ID interno 1, usuario local 13, rol operador, versión 1, estado pending, intentos 0.
-  UUID `997d3d62-dba6-4521-a468-0bbfc535458a`.
-  Hash `d802ebc348a0149cacd1ddf36d00926e18d613295aea3c5b24580cfa6c4b6d08`.
-- Target 13 detenido en needs_review, sin próximo intento. Administrador local elegible: ID 11.
-- No hay acceso remoto registrado con application_user_id=13: no se detectó reutilización de
-  ese ID frente a una identidad antigua. La identidad concreta volverá a comprobarse mediante GET.
+## Contrato verificado
 
-Estas observaciones no autorizan PUT. La ejecución debe volver a verificar la versión y todo el plan.
+Contrato contrastado con [AAUD AUTH PR #17](https://github.com/yonielvegas/aaud-oauth/pull/17),
+commit fusionado `793779d7859ae5fb12cf870e37f094a3275983c1`, servicio
+`portal/app/Services/ApplicationManagedAccess.php::readCatalog`, controlador, rutas y pruebas.
+El despliegue productivo fue informado por el solicitante; esta tarea no accede a producción.
 
-## Previsualización predeterminada
+- Bearer técnico con `roles.write`, misma aplicación y registro técnico activos.
+- Respuesta 200: `data: {application_code, version, initialized, roles_synced_at, roles}`.
+- Roles completos, incluidos inactivos e históricos: `code`, `name`, `description`, `active`,
+  `deleted_at_source`. El GET no pagina ni limita el historial a 1000 filas.
+- Nunca inicializado: versión 0, initialized=false, fecha null, roles vacíos. Un catálogo
+  inicializado vacío tiene versión positiva, initialized=true y fecha persistida ISO 8601 UTC.
+- Versión y roles pertenecen a una misma vista del receptor. No reserva una versión ni acredita
+  el UUID de una operación anterior. `roles_synced_at` no es la fecha de observación local.
+- 401/403, 429, 503, timeout, fallos de conexión, redirecciones y respuestas inválidas detienen
+  la lectura. Nunca se interpretan como catálogo vacío o versión cero.
 
-Desde `/var/www/PazSalvos/PazSalvo`:
+`RemoteRoleCatalog` valida aplicación, tipos, rango de versión, coherencia de inicialización,
+fecha, códigos únicos y estados. Solo los roles `deleted_at_source=true` se excluyen al
+comparar con el catálogo local; los inactivos siguen formando parte de él. La lectura no
+crea ni modifica roles locales. TLS, CA, timeouts, rechazo de redirecciones y saneamiento de
+errores se reutilizan del cliente técnico. No se almacenan tokens en la evidencia.
+
+La API no devuelve conteos de asignaciones. El plan declara `remote_assignment_counts_available=false` y muestra las omisiones completas sin
+inventar esos conteos ni afirmar que no existen concesiones. Aprobar una omisión autoriza
+sus efectos conforme al PUT existente: desactivar/eliminar en origen ese rol y retirar sus
+asignaciones en esta aplicación. El operador debe revisar esas omisiones explícitamente.
+
+## Previsualización y aprobación
+
+Con `AAUD_OAUTH_ENABLED=true` y configuración técnica del entorno local:
 
 ```bash
 php artisan aaud-oauth:recover-catalog --expect-version=2
 ```
 
-No realiza HTTP ni pide tokens, no prepara operaciones y no registra observaciones locales.
-Consulta únicamente SELECT en origen y PostgreSQL remoto, con PGOPTIONS read-only y una
-transacción remota repeatable-read/read-only. No carga credenciales en argumentos ni las imprime.
-El procedimiento usa el contenedor local ya existente; no lo reconstruye ni reinicia.
+Realiza la petición de token y el GET autenticado, además de SELECT locales. No envía PUT,
+no prepara operaciones ni persiste observaciones. Muestra catálogo local, versión remota y
+candidata, roles omitidos y UUID/versión/hash de accesos detenidos; genera `approval_hash`.
+El valor 2 es un ejemplo: indicar la versión esperada real, incluyendo 0 si nunca se inicializó.
+No reutilizar hashes o evidencia de incidentes anteriores.
 
-Muestra el catálogo completo exacto, versión observada y candidata, omisiones con sus conteos,
-y UUID/version/hash de los accesos detenidos. Produce un `approval_hash` SHA-256 del plan
-normalizado. Una ejecución posterior vuelve a consultar la evidencia; si cambió versión,
-catálogo, omisiones o las operaciones aprobadas, se detiene sin reservar una nueva versión.
-No se presupone que la versión inicial remota sea cero ni se deriva de roles o fechas.
-
-## Ejecución expresamente autorizada
-
-**No se ha ejecutado en las bases reales durante esta tarea.** Después de decidir el tratamiento
-de comercial y aprobar el plan exacto mostrado:
+Tras revisar y aprobar los efectos exactos, con integración automática habilitada:
 
 ```bash
-php artisan aaud-oauth:recover-catalog --expect-version=2 --approved-by=11 --plan=SHA256_APROBADO --execute
+php artisan aaud-oauth:recover-catalog --expect-version=2 --approved-by=ID_ADMIN --plan=SHA256_APROBADO --execute
 ```
 
-El flag autoriza las escrituras locales y el PUT de catálogo si hay diferencias, seguido de la
-entrega del acceso ya preparado. Sin `--execute` todo es previsualización. No cambiar la
-configuración privada ni usar el cliente de login. Se requieren enabled/automatic habilitados.
-El comando está limitado a local/testing y exige administrador activo con permiso de usuarios.
+Se exige administrador local activo con permiso de gestión de usuarios. Flujo:
 
-Flujo:
+1. Repite el GET fuera de transacción y comprueba versión, catálogo y hash del plan aprobado.
+2. Bajo la transacción administrativa comprueba nuevamente los roles locales y exige historial
+   local inicial vacío, sin reservas ni operaciones pendientes/inciertas. No sustituye una
+   operación anterior por observar contenido coincidente.
+3. Registra la observación HTTP completa y su aprobación en AuditLogger/CatalogOutbox.
+   `observed_at` es la hora local de recepción, con vigencia de 30 segundos al reconciliar;
+   la fuente es `aaud_roles_api`. No fabrica un recibo ni `last_confirmed_at`.
+4. Si el catálogo coincide, usa esa evidencia separada sin crear una operación. Si difiere,
+   reserva versión observada + 1 mediante el Outbox existente, con UUID, payload y hash durables.
+   Un origen sin inicializar se publica en versión 1. El agotamiento del rango bloquea la preparación.
+5. Tras commit, entrega mediante el PUT existente. 409 o timeout conservan la operación y
+   detienen la recuperación de accesos. No incrementa versiones a ciegas para eludir conflictos.
+6. Repite el GET: versión y catálogo deben coincidir con lo aprobado antes de reanudar accesos.
+7. Reanuda solo targets needs_review con operación pending, cero intentos, sin recibo,
+   incertidumbre, error, concesión o revocación pendiente. Verifica hash, estado deseado y rol.
+   Conserva UUID, versión, payload y hash del acceso; usa AccessDelivery y sus garantías actuales.
 
-1. Vuelve a leer la versión y catálogo persistidos. Deben seguir en la versión esperada.
-2. Bajo el bloqueo administrativo existente verifica de nuevo el catálogo local y el historial
-   vacío de catálogo. Registra la observación completa y su aprobación en CatalogOutbox/AuditLogger.
-3. Si ambos catálogos coinciden, no crea una operación ni un recibo. La instantánea SELECT
-   auditada constituye evidencia separada; `last_confirmed_at` no se inventa.
-4. Si difieren, reserva `max(versiones observadas/reservadas)+1` mediante CatalogOutbox.
-   En esta incidencia sería **3**, y el catálogo se construye desde roles locales completos.
-5. Fuera de la transacción utiliza la entrega existente, el token técnico y el PUT existente.
-   Confirma únicamente el recibo real validado para esa operación. Un 409 o timeout detiene
-   la recuperación de accesos y conserva la operación para revisión/reintento; nunca inventa
-   una versión más alta para eludir el conflicto. Una actualización concurrente del receptor
-   queda protegida también por su comprobación de versión.
-6. Vuelve a verificar PostgreSQL remoto: versión y catálogo deben coincidir exactamente con el
-   estado local aprobado. Las filas omitidas quedan inactivas/eliminadas en origen conforme al
-   contrato; no se borran filas ni se alteran accesos de otras aplicaciones.
-7. Reanuda solo targets needs_review sin concesión y con operación **pending, cero intentos,
-   sin recibo, incertidumbre ni error de operación**. Verifica hash, rol y estado deseado.
-   No toca UUID, versión, payload, hash ni ninguna columna de la operación de acceso.
-8. Desbloquea el target auditadamente y usa AccessDelivery. Este consulta primero el GET del
-   acceso y entrega/valida mediante el mecanismo existente. No crea una operación duplicada.
+El resultado JSON separa versión del catálogo y sincronización actual de cada target.
+Un target false requiere revisar el error persistido.
 
-El resultado JSON muestra por separado la versión de catálogo y si cada acceso está actualmente
-sincronizado. Un target false no debe interpretarse como éxito; revisar su error persistido.
+## Entrega posterior por scheduler
 
-## Si falla el catálogo y se confirma después por el scheduler
-
-Conservar el UUID/payload de catálogo existente. El scheduler de Fase 5 reintenta su entrega según
-sus reglas. Nunca volver a inicializar ni preparar otro catálogo con un UUID distinto a modo de reintento.
-Cuando la operación esté realmente confirmada, hacer una nueva previsualización de la versión
-real, por ejemplo 3. Para reanudar únicamente el acceso pendiente conservado:
+Si la entrega queda incierta, conservar su UUID/payload y usar las reglas existentes de
+reintento/reconciliación; nunca volver a inicializar para sustituirla. Cuando el catálogo
+esté realmente confirmado, generar otro plan con su versión real. Para reanudar únicamente
+el acceso pendiente conservado:
 
 ```bash
 php artisan aaud-oauth:recover-catalog --expect-version=3
-php artisan aaud-oauth:recover-catalog --expect-version=3 --approved-by=11 --plan=NUEVO_SHA256 --execute --resume-target=13
+php artisan aaud-oauth:recover-catalog --expect-version=3 --approved-by=ID_ADMIN --plan=NUEVO_SHA256 --execute --resume-target=ID_USUARIO
 ```
 
 No desbloquea operaciones failed/uncertain/processing ni abandona revocaciones pendientes.
-Esos casos necesitan su reconciliación específica. No desactiva reclamaciones ajenas.
-Una entrega incierta de acceso sigue conservando su UUID y se recupera por las reglas existentes.
+Las observaciones auditadas antiguas siguen siendo legibles: no se eliminan tablas ni historia.
 
-## Comprobación final
+## Validación local
 
-- Catálogo local: last_remote_version y last_reserved_version 3 si hubo PUT; operación confirmed
-  con recibo applied/duplicate real y catálogo vigente. Si solo hubo observación coincidente,
-  puede no existir operación ni last_reserved_version, lo cual es correcto y no un recibo ficticio.
-- Target 13: delivery_error NULL; operación original confirmed con UUID/version/hash anteriores.
-- GET técnico autenticado del acceso: issuer, subject, aplicación pazysalvo, ID local 13,
-  is_active=true, roles=[operador], version=1, coincidentes con el payload original.
-- El portal AAUD OAUTH debe mostrar el acceso y rol de esa identidad. No se imprime JWT ni secreto.
+`RoleCatalogReadTest` cubre transporte/autenticación, estados vacíos, roles activos/inactivos/
+eliminados, historial completo, errores y respuestas inválidas. `CatalogRecoveryTest` prueba
+recuperación por igualdad/diferencia, versión 0, cambio de plan, permisos, fallos, inmutabilidad
+y rechazo de operaciones inciertas. Las regresiones de Outbox, accesos, OIDC y sesiones se
+verifican con HTTP simulado y PostgreSQL temporal exclusivo terminado en `_testing`.
 
-No hay migraciones ni dependencias nuevas para esta recuperación. La evidencia completa se conserva
-en AuditLogger, no en un segundo Outbox ni en recibos fabricados.
-
-## Archivos y validación
-
-- `app/Integrations/AaudOauth/Roles/LocalCatalogReader.php`: observación actual mediante SELECT
-  remoto read-only y validación de evidencia, cliente y aplicación.
-- `app/Integrations/AaudOauth/Roles/CatalogRecovery.php`: plan aprobado, recuperación y
-  reanudación transaccional limitada de accesos pendientes sin alterar sus operaciones.
-- `app/Console/Commands/RecoverAaudOauthCatalog.php`: previsualización por defecto y ejecución
-  solo con aprobación explícita, hash del plan e identificación administrativa.
-- `app/Integrations/AaudOauth/Roles/CatalogOutbox.php`: instantánea observada auditada separada
-  de los recibos; permite reconocer un catálogo ya existente sin inventar una operación.
-- `app/Integrations/AaudOauth/Access/AccessDelivery.php`: acepta esa evidencia verificada para
-  desbloquear la dependencia de catálogo, conservando la entrega existente.
-- `tests/Feature/Integrations/AaudOauth/CatalogRecoveryTest.php`: ocho casos nuevos para pérdida
-  de historial, igualdad/diferencias, versión cambiada, autorización, fallo e incertidumbre.
-
-Pruebas ejecutadas: **780 pruebas PHP, 6.660 aserciones**, aprobadas. Selección pertinente:
-94 pruebas, 771 aserciones (incluidas en el total). PostgreSQL exclusivo
-`pazsalvo_catalog_recovery_testing`, HTTP y Docker simulados; bloqueo de HTTP a nivel de red.
-Pint, PHP lint y git diff --check aprobados. Evidencia en
-`/tmp/pazsalvo-catalog-recovery-n6cjreqh/{oidc,full-suite}.xml`; clúster temporal detenido.
-Los cambios pendientes de Fase 7 se conservaron. No se hicieron commits ni pushes.
+Validación del cambio: **582 pruebas, 5.367 aserciones**, aprobadas; incluye las 40 pruebas
+del GET y 18 de recuperación. Pint, lint PHP, `git diff --check` y compilación Vite aprobados.
+Selección ejecutada: `tests/Unit/Integrations/AaudOauth`, `tests/Feature/Integrations/AaudOauth`,
+`tests/Feature/Oidc`, `SessionSecurityTest` y `LocalLoginPolicyTest`. Base temporal
+`pazsalvo_catalog_api_testing`, sin conexiones al SSO real ni a producción.

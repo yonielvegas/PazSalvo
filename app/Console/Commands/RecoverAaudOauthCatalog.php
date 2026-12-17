@@ -13,7 +13,7 @@ final class RecoverAaudOauthCatalog extends Command
 {
     protected $signature = 'aaud-oauth:recover-catalog {--expect-version= : Remote version to verify again} {--execute : Authorize this exact recovery and HTTP delivery} {--plan= : Approved preview SHA-256} {--approved-by= : Explicit local administrator ID} {--resume-target= : Only resume an existing access after catalog recovery}';
 
-    protected $description = 'Previsualiza por defecto la recuperación local del catálogo mediante PostgreSQL READ ONLY.';
+    protected $description = 'Previsualiza por defecto la recuperación local del catálogo mediante el GET técnico oficial.';
 
     public function handle(CatalogRecovery $recovery): int
     {
@@ -29,7 +29,7 @@ final class RecoverAaudOauthCatalog extends Command
                 $plan = $recovery->plan($version);
                 unset($plan['observation']);
                 $this->line(json_encode($plan, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
-                $this->comment('Solo lectura. Sin observaciones locales, operaciones ni peticiones HTTP.');
+                $this->comment('Solo lectura: token técnico y GET. Sin observaciones persistidas, operaciones ni PUT.');
 
                 return self::SUCCESS;
             }

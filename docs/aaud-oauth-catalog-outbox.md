@@ -12,9 +12,11 @@ Exige un administrador local activo con rol `admin`, una referencia de evidencia
 credenciales y una versión no regresiva. La observación y su auditoría comparten transacción.
 Esta API interna registra la aprobación; no verifica por sí misma una fuente remota. No tiene ruta ni comando público.
 
-En Fase 2D habrá que obtener la versión de una fuente autorizada y confiable del receptor y conservar
-la evidencia y aprobación. El GET de configuración inspeccionado no devuelve `catalog_version`.
-No se debe deducir del número de roles, IDs, fechas, operaciones locales ni ausencia de recibos.
+La recuperación actual obtiene versión y catálogo mediante el GET técnico oficial de roles,
+con evidencia y aprobación separadas de los recibos PUT. Véase el
+[procedimiento de recuperación](aaud-oauth-catalog-recovery.md). `CatalogOutbox` conserva su
+responsabilidad de persistencia, sin efectuar HTTP. No se debe deducir la versión del número
+de roles, IDs, fechas, operaciones locales ni ausencia de recibos.
 
 ## Preparación e integridad
 

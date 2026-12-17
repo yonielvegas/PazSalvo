@@ -19,6 +19,32 @@ final class AaudOauthClient
 {
     public function __construct(private readonly TechnicalTokenProvider $tokens) {}
 
+    public function getRoleCatalog(): RemoteRoleCatalog
+    {
+        $config = $this->configuration();
+        try {
+            $response = $this->request($config, 'roles.write')->get($config['url']);
+        } catch (ConnectionException $exception) {
+            throw new AaudOauthRequestException($this->isTimeout($exception) ? 'timeout' : 'connection');
+        }
+        if ($response->status() >= 400) {
+            $this->reject($response);
+        }
+        if ($response->status() !== 200) {
+            throw new AaudOauthRequestException('unexpected_response', $response->status());
+        }
+        try {
+            $body = json_decode($response->body(), true, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new AaudOauthRequestException('invalid_response', 200);
+        }
+        if (! is_array($body) || array_key_exists('error', $body)) {
+            throw new AaudOauthRequestException('invalid_response', 200);
+        }
+
+        return RemoteRoleCatalog::fromResponse($body['data'] ?? null);
+    }
+
     /**
      * The caller owns the complete snapshot, persistent version and operation UUID.
      * No database lookup or reconstruction is performed when this operation is retried.

@@ -5,6 +5,7 @@ namespace App\Integrations\AaudOauth\Roles;
 use App\Integrations\AaudOauth\Access\AccessDelivery;
 use App\Integrations\AaudOauth\Access\AccessOutbox;
 use App\Integrations\AaudOauth\Access\AccessSnapshot;
+use App\Integrations\AaudOauth\Http\AaudOauthClient;
 use App\Models\User;
 use App\Services\AdministrativeTransaction;
 use App\Services\AuditLogger;
@@ -14,13 +15,13 @@ use RuntimeException;
 
 final class CatalogRecovery
 {
-    public function __construct(private readonly LocalCatalogReader $remote, private readonly RoleCatalogBuilder $builder,
+    public function __construct(private readonly AaudOauthClient $remote, private readonly RoleCatalogBuilder $builder,
         private readonly CatalogOutbox $catalog, private readonly AccessOutbox $access, private readonly AccessDelivery $delivery) {}
 
-    /** Pure preview: remote READ ONLY plus local SELECT; no token, HTTP, observation or preparation. */
+    /** Preview: authenticated GET and local SELECT; no durable observation or preparation. */
     public function plan(int $expectedVersion): array
     {
-        $remote = $this->remote->read();
+        $remote = $this->remote->getRoleCatalog()->observation();
         if ($remote['version'] !== $expectedVersion) {
             throw new RuntimeException('La versión remota cambió. Detenga y revise la recuperación.');
         }
@@ -32,21 +33,24 @@ final class CatalogRecovery
         $targets = DB::table('aaud_auth_access_targets')->where('delivery_error', 'needs_review')->orderBy('application_user_id')->pluck('application_user_id')->all();
         $operations = DB::table('aaud_auth_access_operations')->whereIn('application_user_id', $targets)->whereNotIn('status', ['confirmed', 'cancelled'])
             ->orderBy('id')->get(['id', 'application_user_id', 'version', 'operation_id', 'payload_hash', 'status', 'attempts'])->map(fn ($row) => (array) $row)->all();
+        if ($observed !== $local && $remote['version'] === 9007199254740991) {
+            throw new RuntimeException('Se agotó el rango de versiones del catálogo.');
+        }
         $plan = ['application_code' => 'pazysalvo', 'remote_version' => $remote['version'], 'candidate_version' => $observed === $local ? null : $remote['version'] + 1,
-            'roles' => $local, 'omitted_remote_roles' => $missing, 'remote_roles' => $observed, 'blocked_targets' => $targets, 'blocked_operations' => $operations];
+            'roles' => $local, 'omitted_remote_roles' => $missing, 'remote_assignment_counts_available' => false, 'remote_roles' => $observed, 'blocked_targets' => $targets, 'blocked_operations' => $operations];
         $plan['approval_hash'] = hash('sha256', json_encode($plan, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE));
 
         return $plan + ['observation' => $remote];
     }
 
-    /** Explicit approval of this exact plan. HTTP happens only after durable local commits. */
+    /** Explicit approval of this exact plan. PUT delivery happens only after durable local commits. */
     public function execute(int $expectedVersion, string $approvedHash, User $actor): array
     {
         $this->authorize($actor);
         if (! config('aaud-oauth.enabled') || ! config('aaud-oauth.automatic')) {
             throw new RuntimeException('La integración automática debe estar habilitada.');
         }
-        $plan = $this->plan($expectedVersion); // Fresh remote SELECT immediately before recording anything.
+        $plan = $this->plan($expectedVersion); // Fresh authenticated GET immediately before recording anything.
         if (! hash_equals($plan['approval_hash'], $approvedHash)) {
             throw new RuntimeException('El catálogo o sus efectos cambiaron desde la aprobación. Genere otra previsualización.');
         }
