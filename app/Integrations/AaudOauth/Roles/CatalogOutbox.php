@@ -5,6 +5,7 @@ namespace App\Integrations\AaudOauth\Roles;
 use App\Integrations\AaudOauth\Exceptions\AaudOauthRequestException;
 use App\Integrations\AaudOauth\Exceptions\CatalogPersistenceException;
 use App\Integrations\AaudOauth\Exceptions\TechnicalAuthenticationException;
+use App\Integrations\AaudOauth\Http\RemoteRoleCatalog;
 use App\Integrations\AaudOauth\Http\RoleCatalogResult;
 use App\Models\AuditLog;
 use App\Models\User;
@@ -238,7 +239,7 @@ final class CatalogOutbox
     /** Full observed snapshot is independent evidence, never a fabricated delivery receipt. */
     public function reconcileObservedCatalog(array $observation, string $evidence, User $actor): void
     {
-        app(LocalCatalogReader::class)->validate($observation);
+        RemoteRoleCatalog::validateObservation($observation);
         $this->locked(function ($state) use ($observation, $evidence, $actor) {
             $this->requireApproval($evidence, $actor);
             $this->requireResolved();
@@ -252,11 +253,11 @@ final class CatalogOutbox
             $this->recordRemoteObservation($observation['version'], $evidence, $actor);
             $this->audit->record('aaud_oauth.catalog.reconciled_snapshot', ['version' => $observation['version'],
                 'roles' => $roles, 'evidence' => $evidence, 'approved_by_user_id' => $actor->id,
-                'observed_at' => $observation['observed_at'], 'source' => 'aaud_postgresql_read_only'], result: 'observed');
+                'observed_at' => $observation['observed_at'], 'source' => $observation['source'], 'snapshot' => $observation], result: 'observed');
         });
     }
 
-    /** Snapshot supported by a real PUT receipt or an explicitly approved remote SELECT observation. */
+    /** Snapshot supported by a real PUT receipt or an explicitly approved remote GET observation. */
     public function verifiedRoles(): ?array
     {
         $state = $this->stateQuery()->first();
